@@ -4080,23 +4080,44 @@ function renderSettingsQrPreview(src) {
     : '<span class="text-xs text-slate-400">ຍັງບໍ່ໄດ້ອັບໂຫຼດຮູບ QR ຮັບເງິນ</span>';
 }
 
-function compressImageFile(file, maxW, maxH, quality, cb) {
+function compressImageFile(file, maxW, maxH, quality, cb, maxChars) {
   if (!file) return;
+  const limit = maxChars || 42000;
   const reader = new FileReader();
   reader.onload = e => {
     const img = new Image();
     img.onload = () => {
-      const ratio = Math.min(maxW / img.width, maxH / img.height, 1);
-      const w = Math.round(img.width * ratio), h = Math.round(img.height * ratio);
+      const scales = [1, 0.85, 0.72, 0.6, 0.48, 0.38];
+      const baseQ = Number(quality) || 0.8;
+      const qualities = [baseQ, Math.min(baseQ, 0.72), 0.62, 0.52, 0.42, 0.34];
       const canvas = document.createElement('canvas');
-      canvas.width = w; canvas.height = h;
       const ctx = canvas.getContext('2d');
-      ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, w, h);
-      ctx.drawImage(img, 0, 0, w, h);
-      const out = canvas.toDataURL('image/jpeg', quality);
-      if (out.length > 46000) return toast('ຮູບໃຫຍ່ເກີນໄປ ກະລຸນາເລືອກຮູບທີ່ນ້ອຍກວ່າ');
-      cb(out);
+      let best = '';
+      for (let sIdx = 0; sIdx < scales.length; sIdx++) {
+        const ratio = Math.min((maxW * scales[sIdx]) / img.width, (maxH * scales[sIdx]) / img.height, 1);
+        const w = Math.max(80, Math.round(img.width * ratio));
+        const h = Math.max(80, Math.round(img.height * ratio));
+        canvas.width = w;
+        canvas.height = h;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        for (let qIdx = 0; qIdx < qualities.length; qIdx++) {
+          const out = canvas.toDataURL('image/jpeg', qualities[qIdx]);
+          best = out;
+          if (out.length <= limit) {
+            cb(out);
+            return;
+          }
+        }
+      }
+      if (best && best.length <= 48000) {
+        cb(best);
+        return;
+      }
+      toast('ບໍ່ສາມາດບີບອັດຮູບນີ້ໄດ້ ກະລຸນາລອງຮູບອື່ນ');
     };
+    img.onerror = () => toast('ອ່ານໄຟລ໌ຮູບບໍ່ສຳເລັດ ກະລຸນາເລືອກໄຟລ໌ JPG ຫຼື PNG');
     img.src = e.target.result;
   };
   reader.readAsDataURL(file);
