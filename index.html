@@ -436,18 +436,26 @@
             <div class="flex flex-wrap items-center gap-2">
               <label class="inline-flex items-center gap-2 bg-white border border-slate-200 px-3 py-2 rounded-xl text-xs font-bold text-slate-700 cursor-pointer">
                 <input id="chkAutoRefresh" type="checkbox" checked class="accent-emerald-700 rounded">
-                <span>ອັບເດດອັດຕະໂນມັດ 15s</span>
+                <span>ອັບເດດອັດຕະໂນມັດ 10s</span>
               </label>
               <label class="inline-flex items-center gap-2 bg-white border border-slate-200 px-3 py-2 rounded-xl text-xs font-bold text-slate-700 cursor-pointer">
-                <input id="chkSound" type="checkbox" checked class="accent-emerald-700 rounded">
+                <input id="chkSound" type="checkbox" checked onchange="if(this.checked)unlockAudio()" class="accent-emerald-700 rounded">
                 <i data-lucide="volume-2" class="w-3.5 h-3.5 text-emerald-700"></i>
                 <span>ສຽງແຈ້ງເຕືອນ</span>
               </label>
+              <button type="button" id="btnTestSound" onclick="testKitchenSound()" class="inline-flex items-center gap-1.5 bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-xs font-extrabold px-3.5 py-2 rounded-xl shadow-sm transition">
+                <i data-lucide="bell-ring" class="w-4 h-4 text-amber-600"></i>
+                <span>ທົດສອບສຽງ</span>
+              </button>
               <button onclick="loadKitchen()" class="inline-flex items-center gap-1.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-sm font-bold px-3.5 py-2 rounded-xl">
                 <i data-lucide="refresh-cw" class="w-4 h-4"></i>
                 <span>Refresh</span>
               </button>
             </div>
+          </div>
+          <div id="audioUnlockBanner" class="hidden flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-amber-50 border border-amber-300 px-4 py-3 text-xs font-bold text-amber-950">
+            <span class="flex items-center gap-2"><i data-lucide="volume-2" class="w-4 h-4 text-amber-600 shrink-0"></i> ບຣາວເຊີຍັງລັອກສຽງຢູ່ — ກົດປຸ່ມ "ເປີດສຽງແຈ້ງເຕືອນ" 1 ຄັ້ງ ເພື່ອໃຫ້ສຽງດັງອັດຕະໂນມັດເມື່ອມີອໍເດີໃໝ່</span>
+            <button type="button" onclick="testKitchenSound()" class="px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold shadow-sm">ເປີດສຽງແຈ້ງເຕືອນ</button>
           </div>
           <div id="kitchenList" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"></div>
         </section>
@@ -1395,6 +1403,11 @@ let REPORT_CACHE = null;
 let KITCHEN_CACHE = [];
 let LAST_KITCHEN_NEW_IDS = null;
 let LAST_SERVICE_CALL_KEYS = null;
+let LAST_PENDING_KITCHEN_COUNT = null;
+let LAST_BILL_REQ_COUNT = null;
+let LAST_SERVICE_CALL_COUNT = null;
+let AUDIO_CTX = null;
+let KITCHEN_ALARM_TIMER = null;
 let DEFERRED_PWA_PROMPT = null;
 let POLL_TIMER = null;
 let PENDING_QR_UPLOAD = undefined;
@@ -1457,6 +1470,7 @@ document.addEventListener('DOMContentLoaded', () => {
   styleSidebarButtons();
   refreshIcons();
   initPwaSupport();
+  ['pointerdown', 'keydown'].forEach(ev => document.addEventListener(ev, unlockAudio, { passive: true }));
 
   if (BOOT.mode === 'customer') initCustomerMode(BOOT.table);
   else initStaffGate();
@@ -2018,6 +2032,12 @@ function lockStaff() {
   sessionStorage.removeItem('staff_role_label');
   USER_ROLE = '';
   if (POLL_TIMER) clearInterval(POLL_TIMER);
+  if (KITCHEN_ALARM_TIMER) clearInterval(KITCHEN_ALARM_TIMER);
+  LAST_PENDING_KITCHEN_COUNT = null;
+  LAST_BILL_REQ_COUNT = null;
+  LAST_SERVICE_CALL_COUNT = null;
+  LAST_KITCHEN_NEW_IDS = null;
+  LAST_SERVICE_CALL_KEYS = null;
   document.getElementById('staffApp').classList.add('hidden');
   document.querySelectorAll('#staffApp .page').forEach(x => x.classList.add('hidden'));
   setVal('pinInput', '');
@@ -2123,7 +2143,19 @@ function startStaffPolling() {
     if (CURRENT_PAGE === 'huts') loadHutsLive(true);
     else if (CURRENT_PAGE === 'kitchen') loadKitchen(true);
     else pollLiveBadges();
-  }, 20000);
+  }, 10000);
+
+  if (KITCHEN_ALARM_TIMER) clearInterval(KITCHEN_ALARM_TIMER);
+  KITCHEN_ALARM_TIMER = setInterval(() => {
+    if (document.hidden || !USER_ROLE) return;
+    if (CURRENT_PAGE !== 'kitchen' && USER_ROLE !== 'KITCHEN') return;
+    const chk = document.getElementById('chkSound');
+    if (chk && !chk.checked) return;
+    if (LAST_PENDING_KITCHEN_COUNT > 0) {
+      playKitchenChime('remind');
+    }
+  }, 15000);
+  refreshAudioBanner();
 }
 
 function pollLiveBadges() {
@@ -2133,28 +2165,47 @@ function pollLiveBadges() {
 }
 
 function updateTopAlerts(billCount, kitchenCount, stockLow, callCount) {
+  const bNum = Number(billCount || 0);
+  const kNum = Number(kitchenCount || 0);
+  const cNum = callCount !== undefined ? Number(callCount || 0) : null;
+
+  // Cross-tab audio alerts when counts increase
+  if (LAST_PENDING_KITCHEN_COUNT !== null && kNum > LAST_PENDING_KITCHEN_COUNT && CURRENT_PAGE !== 'kitchen') {
+    playKitchenChime('order');
+    toast('ມີອໍເດີໃໝ່ເຂົ້າຫ້ອງຄົວ!');
+  } else if (LAST_BILL_REQ_COUNT !== null && bNum > LAST_BILL_REQ_COUNT && USER_ROLE !== 'KITCHEN') {
+    playKitchenChime('call');
+    toast('ມີລູກຄ້າຂໍເຊັກບິນ!');
+  } else if (cNum !== null && LAST_SERVICE_CALL_COUNT !== null && cNum > LAST_SERVICE_CALL_COUNT && CURRENT_PAGE !== 'huts' && USER_ROLE !== 'KITCHEN') {
+    playKitchenChime('call');
+    toast('ມີລູກຄ້າເອີ້ນພະນັກງານ!');
+  }
+  LAST_PENDING_KITCHEN_COUNT = kNum;
+  LAST_BILL_REQ_COUNT = bNum;
+  if (cNum !== null) LAST_SERVICE_CALL_COUNT = cNum;
+
   const cBtn = document.getElementById('topCallAlert');
   if (cBtn && callCount !== undefined) {
-    setText('topCallAlertTxt', `${callCount} ເອີ້ນພະນັກງານ`);
-    cBtn.classList.toggle('hidden', !callCount || USER_ROLE === 'KITCHEN');
+    setText('topCallAlertTxt', `${cNum} ເອີ້ນພະນັກງານ`);
+    cBtn.classList.toggle('hidden', !cNum || USER_ROLE === 'KITCHEN');
   }
 
   const bBtn = document.getElementById('topBillAlert');
-  setText('topBillAlertTxt', `${billCount} ຂໍເຊັກບິນ`);
-  bBtn.classList.toggle('hidden', !billCount || USER_ROLE === 'KITCHEN');
+  setText('topBillAlertTxt', `${bNum} ຂໍເຊັກບິນ`);
+  bBtn.classList.toggle('hidden', !bNum || USER_ROLE === 'KITCHEN');
 
   const kBtn = document.getElementById('topKitchenAlert');
-  setText('topKitchenAlertTxt', `${kitchenCount} ອໍເດີໃໝ່`);
-  kBtn.classList.toggle('hidden', !kitchenCount);
+  setText('topKitchenAlertTxt', `${kNum} ອໍເດີໃໝ່`);
+  kBtn.classList.toggle('hidden', !kNum);
 
   const nbH = document.getElementById('navHutBadge');
-  const hutAlerts = Number(billCount || 0) + Number(callCount || 0);
+  const hutAlerts = bNum + (cNum !== null ? cNum : Number(LAST_SERVICE_CALL_COUNT || 0));
   nbH.textContent = hutAlerts;
   nbH.classList.toggle('hidden', !hutAlerts);
 
   const nbK = document.getElementById('navKitchenBadge');
-  nbK.textContent = kitchenCount;
-  nbK.classList.toggle('hidden', !kitchenCount);
+  nbK.textContent = kNum;
+  nbK.classList.toggle('hidden', !kNum);
 
   const nbS = document.getElementById('navStockBadge');
   if (nbS && stockLow !== undefined) {
@@ -2208,7 +2259,7 @@ function renderHutsLiveData(d, keepModalOpen) {
   setText('sumKitch', d.pendingKitchenCount || 0);
   const callKeys = HUTS_CACHE.filter(h => h.serviceCall).map(h => h.id + '|' + h.serviceCall + '|' + h.serviceCallAt);
   if (LAST_SERVICE_CALL_KEYS !== null && callKeys.some(k => !LAST_SERVICE_CALL_KEYS.includes(k))) {
-    playKitchenChime();
+    playKitchenChime('call');
     toast('ມີລູກຄ້າເອີ້ນພະນັກງານ!');
   }
   LAST_SERVICE_CALL_KEYS = callKeys;
@@ -2820,22 +2871,103 @@ function checkoutTakeaway() {
     .saveOrder({ orderType: 'TAKEAWAY', tableNo: '', customerName: val('twCustomerName').trim(), paymentMethod: val('twPayMethod'), discount: Math.max(0, Number(val('twDiscount')) || 0), items: TW_CART.map(x => ({ ...x })) });
 }
 
-/* ==================== KITCHEN DISPLAY ==================== */
-function playKitchenChime() {
-  const chk = document.getElementById('chkSound');
-  if (chk && !chk.checked) return;
+/* ==================== KITCHEN DISPLAY & SOUND ALERTS ==================== */
+function getAudioCtx() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
+  if (!AUDIO_CTX) AUDIO_CTX = new AC();
+  return AUDIO_CTX;
+}
+
+function refreshAudioBanner() {
+  const b = document.getElementById('audioUnlockBanner');
+  if (!b) return;
+  const locked = !AUDIO_CTX || AUDIO_CTX.state !== 'running';
+  b.classList.toggle('hidden', !locked);
+}
+
+function unlockAudio() {
   try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(880, ctx.currentTime);
-    osc.frequency.setValueAtTime(1174, ctx.currentTime + 0.12);
-    gain.gain.setValueAtTime(0.15, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
-    osc.connect(gain); gain.connect(ctx.destination);
-    osc.start(); osc.stop(ctx.currentTime + 0.36);
+    const ctx = getAudioCtx();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      ctx.resume().then(refreshAudioBanner).catch(() => {});
+    } else {
+      refreshAudioBanner();
+    }
   } catch (e) {}
+}
+
+function playKitchenChime(kind, force) {
+  const chk = document.getElementById('chkSound');
+  if (!force && chk && !chk.checked) return;
+  try {
+    const ctx = getAudioCtx();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      ctx.resume().then(() => {
+        refreshAudioBanner();
+        playKitchenChimeNotes_(ctx, kind || 'order');
+      }).catch(() => refreshAudioBanner());
+      return;
+    }
+    refreshAudioBanner();
+    playKitchenChimeNotes_(ctx, kind || 'order');
+  } catch (e) {}
+}
+
+function playKitchenChimeNotes_(ctx, kind) {
+  const now = ctx.currentTime + 0.02;
+  const seq = kind === 'call'
+    ? [
+        { f: 1046.5, t: 0, d: 0.16, g: 0.36 },
+        { f: 1318.5, t: 0.18, d: 0.22, g: 0.38 },
+        { f: 1046.5, t: 0.44, d: 0.16, g: 0.36 },
+        { f: 1318.5, t: 0.62, d: 0.26, g: 0.38 }
+      ]
+    : (kind === 'remind'
+      ? [
+          { f: 880, t: 0, d: 0.18, g: 0.32 },
+          { f: 1174.6, t: 0.20, d: 0.28, g: 0.35 }
+        ]
+      : [
+          { f: 659.25, t: 0, d: 0.14, g: 0.40 },
+          { f: 830.61, t: 0.15, d: 0.14, g: 0.42 },
+          { f: 987.77, t: 0.30, d: 0.16, g: 0.42 },
+          { f: 1318.5, t: 0.48, d: 0.34, g: 0.45 },
+          { f: 1318.5, t: 0.86, d: 0.32, g: 0.40 }
+        ]);
+
+  seq.forEach(n => {
+    const osc1 = ctx.createOscillator();
+    const osc2 = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc1.type = 'triangle';
+    osc2.type = 'sine';
+    osc1.frequency.setValueAtTime(n.f, now + n.t);
+    osc2.frequency.setValueAtTime(n.f * 2, now + n.t);
+    gain.gain.setValueAtTime(0.0001, now + n.t);
+    gain.gain.linearRampToValueAtTime(n.g, now + n.t + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + n.t + n.d);
+    const subGain = ctx.createGain();
+    subGain.gain.setValueAtTime(0.22, now + n.t);
+    osc1.connect(gain);
+    osc2.connect(subGain);
+    subGain.connect(gain);
+    gain.connect(ctx.destination);
+    osc1.start(now + n.t);
+    osc2.start(now + n.t);
+    osc1.stop(now + n.t + n.d + 0.02);
+    osc2.stop(now + n.t + n.d + 0.02);
+  });
+}
+
+function testKitchenSound() {
+  const chk = document.getElementById('chkSound');
+  if (chk && !chk.checked) chk.checked = true;
+  unlockAudio();
+  playKitchenChime('order', true);
+  toast('ທົດສອບສຽງແຈ້ງເຕືອນແລ້ວ! ພ້ອມດັງອັດຕະໂນມັດເມື່ອມີອໍເດີໃໝ່');
 }
 
 function renderKitchenOrdersData(list) {
@@ -2844,11 +2976,12 @@ function renderKitchenOrdersData(list) {
   KITCHEN_CACHE = orders;
   const newIds = orders.filter(o => o.status === 'NEW').map(o => o.id);
   if (LAST_KITCHEN_NEW_IDS !== null && newIds.some(id => !LAST_KITCHEN_NEW_IDS.includes(id))) {
-    playKitchenChime();
+    playKitchenChime('order');
     toast('ມີອໍເດີໃໝ່ເຂົ້າຫ້ອງຄົວ!');
   }
   LAST_KITCHEN_NEW_IDS = newIds;
   updateTopAlerts(HUTS_CACHE.filter(h => h.billRequested).length, newIds.length, undefined, HUTS_CACHE.filter(h => h.serviceCall).length);
+  refreshAudioBanner();
 
   if (!orders.length) {
     el.innerHTML = '<div class="col-span-full bg-white rounded-2xl border border-slate-200 p-10 text-center text-slate-400 font-semibold">ບໍ່ມີອໍເດີຄ້າງໃນຫ້ອງຄົວ</div>';
