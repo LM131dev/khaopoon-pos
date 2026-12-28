@@ -443,6 +443,13 @@
                 <i data-lucide="volume-2" class="w-3.5 h-3.5 text-emerald-700"></i>
                 <span>ສຽງແຈ້ງເຕືອນ</span>
               </label>
+              <select id="kitchenSoundStyle" onchange="onSoundStyleChange(this.value)" title="ເລືອກສຽງແຈ້ງເຕືອນອໍເດີເຂົ້າ" class="bg-white border border-slate-200 text-slate-700 text-xs font-bold px-3 py-2 rounded-xl focus:outline-none focus:border-emerald-600 cursor-pointer">
+                <option value="delivery">ສຽງແອັບອໍເດີເຂົ້າ (ຄ້າຍ Grab/FoodPanda)</option>
+                <option value="bell">ກະດິ່ງເຄົາເຕີ້ຄົວ (Ding! Ding!)</option>
+                <option value="pos">ສຽງເຄື່ອງ POS ດັງລົວ (Ring-Ring)</option>
+                <option value="chime">ຕິ່ງ-ດ່ອງ ຮ້ານຄ້າ</option>
+                <option value="urgent">ສຽງດັງແຮງພິເສດ (ຄົວສຽງດັງ)</option>
+              </select>
               <button type="button" id="btnTestSound" onclick="testKitchenSound()" class="inline-flex items-center gap-1.5 bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-xs font-extrabold px-3.5 py-2 rounded-xl shadow-sm transition">
                 <i data-lucide="bell-ring" class="w-4 h-4 text-amber-600"></i>
                 <span>ທົດສອບສຽງ</span>
@@ -1470,6 +1477,7 @@ document.addEventListener('DOMContentLoaded', () => {
   styleSidebarButtons();
   refreshIcons();
   initPwaSupport();
+  initSoundStylePref();
   ['pointerdown', 'keydown'].forEach(ev => document.addEventListener(ev, unlockAudio, { passive: true }));
 
   if (BOOT.mode === 'customer') initCustomerMode(BOOT.table);
@@ -2916,49 +2924,142 @@ function playKitchenChime(kind, force) {
   } catch (e) {}
 }
 
+function initSoundStylePref() {
+  const saved = lsGet('sound_style') || 'delivery';
+  const sel = document.getElementById('kitchenSoundStyle');
+  if (sel) sel.value = saved;
+}
+
+function getSoundStyle() {
+  const sel = document.getElementById('kitchenSoundStyle');
+  return (sel && sel.value) || lsGet('sound_style') || 'delivery';
+}
+
+function onSoundStyleChange(style) {
+  lsSet('sound_style', style || 'delivery');
+  const chk = document.getElementById('chkSound');
+  if (chk && !chk.checked) chk.checked = true;
+  unlockAudio();
+  playKitchenChime('order', true);
+  toast('ປ່ຽນສຽງແຈ້ງເຕືອນແລ້ວ (ບັນທຶກອັດຕະໂນມັດ)');
+}
+
+function playTone_(ctx, freq, startT, dur, peakGain, type, harmonicRatio, harmonicGain) {
+  const osc1 = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc1.type = type || 'triangle';
+  osc1.frequency.setValueAtTime(freq, startT);
+  gain.gain.setValueAtTime(0.0001, startT);
+  gain.gain.linearRampToValueAtTime(peakGain, startT + 0.012);
+  gain.gain.exponentialRampToValueAtTime(0.0008, startT + dur);
+  osc1.connect(gain);
+  if (harmonicRatio) {
+    const osc2 = ctx.createOscillator();
+    const g2 = ctx.createGain();
+    osc2.type = 'sine';
+    osc2.frequency.setValueAtTime(freq * harmonicRatio, startT);
+    g2.gain.setValueAtTime(harmonicGain || 0.25, startT);
+    osc2.connect(g2);
+    g2.connect(gain);
+    osc2.start(startT);
+    osc2.stop(startT + dur + 0.03);
+  }
+  gain.connect(ctx.destination);
+  osc1.start(startT);
+  osc1.stop(startT + dur + 0.03);
+}
+
+function playServiceBellStrike_(ctx, startT, volume) {
+  // Realistic brass kitchen counter service bell (inharmonic metallic partials)
+  const base = 1180;
+  const partials = [
+    { r: 1.0, g: 1.0, d: 0.95 },
+    { r: 2.02, g: 0.55, d: 0.65 },
+    { r: 2.76, g: 0.42, d: 0.50 },
+    { r: 4.07, g: 0.26, d: 0.34 },
+    { r: 5.43, g: 0.16, d: 0.22 }
+  ];
+  partials.forEach(p => {
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(base * p.r, startT);
+    g.gain.setValueAtTime(0.0001, startT);
+    g.gain.linearRampToValueAtTime(volume * p.g, startT + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0008, startT + p.d);
+    osc.connect(g);
+    g.connect(ctx.destination);
+    osc.start(startT);
+    osc.stop(startT + p.d + 0.03);
+  });
+}
+
 function playKitchenChimeNotes_(ctx, kind) {
   const now = ctx.currentTime + 0.02;
-  const seq = kind === 'call'
-    ? [
-        { f: 1046.5, t: 0, d: 0.16, g: 0.36 },
-        { f: 1318.5, t: 0.18, d: 0.22, g: 0.38 },
-        { f: 1046.5, t: 0.44, d: 0.16, g: 0.36 },
-        { f: 1318.5, t: 0.62, d: 0.26, g: 0.38 }
-      ]
-    : (kind === 'remind'
-      ? [
-          { f: 880, t: 0, d: 0.18, g: 0.32 },
-          { f: 1174.6, t: 0.20, d: 0.28, g: 0.35 }
-        ]
-      : [
-          { f: 659.25, t: 0, d: 0.14, g: 0.40 },
-          { f: 830.61, t: 0.15, d: 0.14, g: 0.42 },
-          { f: 987.77, t: 0.30, d: 0.16, g: 0.42 },
-          { f: 1318.5, t: 0.48, d: 0.34, g: 0.45 },
-          { f: 1318.5, t: 0.86, d: 0.32, g: 0.40 }
-        ]);
+  if (kind === 'call') {
+    // Distinct customer call / check-bill double chime
+    playServiceBellStrike_(ctx, now, 0.28);
+    playTone_(ctx, 1318.5, now + 0.28, 0.32, 0.36, 'triangle', 2, 0.2);
+    playTone_(ctx, 1567.98, now + 0.52, 0.42, 0.38, 'triangle', 2, 0.2);
+    return;
+  }
 
-  seq.forEach(n => {
-    const osc1 = ctx.createOscillator();
-    const osc2 = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc1.type = 'triangle';
-    osc2.type = 'sine';
-    osc1.frequency.setValueAtTime(n.f, now + n.t);
-    osc2.frequency.setValueAtTime(n.f * 2, now + n.t);
-    gain.gain.setValueAtTime(0.0001, now + n.t);
-    gain.gain.linearRampToValueAtTime(n.g, now + n.t + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + n.t + n.d);
-    const subGain = ctx.createGain();
-    subGain.gain.setValueAtTime(0.22, now + n.t);
-    osc1.connect(gain);
-    osc2.connect(subGain);
-    subGain.connect(gain);
-    gain.connect(ctx.destination);
-    osc1.start(now + n.t);
-    osc2.start(now + n.t);
-    osc1.stop(now + n.t + n.d + 0.02);
-    osc2.stop(now + n.t + n.d + 0.02);
+  const style = getSoundStyle();
+  const isRemind = kind === 'remind';
+
+  if (style === 'bell') {
+    // Authentic restaurant counter service bell: DING! DING!
+    playServiceBellStrike_(ctx, now, 0.42);
+    if (!isRemind) {
+      playServiceBellStrike_(ctx, now + 0.48, 0.44);
+    }
+    return;
+  }
+
+  if (style === 'pos') {
+    // Urgent POS / kitchen printer ring-ring trill
+    const bursts = isRemind ? [0] : [0, 0.52];
+    bursts.forEach(off => {
+      for (let i = 0; i < 6; i++) {
+        const f = i % 2 === 0 ? 1320 : 1760;
+        playTone_(ctx, f, now + off + i * 0.062, 0.06, 0.38, 'square', 0, 0);
+      }
+    });
+    return;
+  }
+
+  if (style === 'chime') {
+    // Warm shop chime (Ding-Dong-Ding-Dong)
+    const notes = isRemind
+      ? [{ f: 987.77, t: 0, d: 0.26 }, { f: 783.99, t: 0.26, d: 0.42 }]
+      : [
+          { f: 783.99, t: 0, d: 0.22 },
+          { f: 987.77, t: 0.20, d: 0.22 },
+          { f: 1174.66, t: 0.40, d: 0.26 },
+          { f: 1567.98, t: 0.64, d: 0.55 }
+        ];
+    notes.forEach(n => playTone_(ctx, n.f, now + n.t, n.d, 0.40, 'triangle', 2, 0.18));
+    return;
+  }
+
+  if (style === 'urgent') {
+    // Extra-loud triple alert for very busy/noisy kitchens
+    const count = isRemind ? 2 : 3;
+    for (let i = 0; i < count; i++) {
+      const baseT = now + i * 0.36;
+      playTone_(ctx, 1046.5, baseT, 0.14, 0.46, 'sawtooth', 1.5, 0.25);
+      playTone_(ctx, 1567.98, baseT + 0.15, 0.18, 0.48, 'sawtooth', 1.5, 0.25);
+    }
+    return;
+  }
+
+  // Default: 'delivery' — Crisp GrabFood / FoodPanda-style incoming order alert!
+  const phrases = isRemind ? [0] : [0, 0.72];
+  phrases.forEach(off => {
+    playTone_(ctx, 880, now + off + 0.00, 0.12, 0.40, 'triangle', 2, 0.28);
+    playTone_(ctx, 1108.73, now + off + 0.11, 0.12, 0.42, 'triangle', 2, 0.28);
+    playTone_(ctx, 1318.51, now + off + 0.22, 0.14, 0.44, 'triangle', 2, 0.30);
+    playTone_(ctx, 1760, now + off + 0.34, 0.34, 0.48, 'triangle', 2, 0.32);
   });
 }
 
