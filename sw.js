@@ -1,4 +1,4 @@
-const CACHE_NAME = 'khaopoon-pos-v17';
+const CACHE_NAME = 'khaopoon-pos-v18';
 const APP_SHELL = ['./', './index.html', './manifest.json', './icon.svg'];
 
 self.addEventListener('install', event => {
